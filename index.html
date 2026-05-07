@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Turbo Racer Pro - Online Leaderboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050510; touch-action: none; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #ui { position: absolute; top: 20px; left: 20px; color: white; pointer-events: none; z-index: 10; }
+        .stat-box { background: rgba(0,0,0,0.7); padding: 10px 20px; border-radius: 12px; border-left: 4px solid #ffd700; margin-bottom: 10px; backdrop-filter: blur(8px); }
+        #score-val { font-size: 32px; font-weight: 900; display: block; color: #fff; }
+        #nitro-container { width: 160px; height: 10px; background: rgba(255,255,255,0.1); border-radius: 5px; margin-top: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,0.2); }
+        #nitro-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #00f2ff, #0077ff); transition: width 0.2s; }
+        
+        .overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; color: white; background: rgba(10, 10, 25, 0.95); padding: 35px; border-radius: 25px; border: 2px solid #00f2ff; z-index: 100; min-width: 320px; display: none; box-shadow: 0 0 50px rgba(0, 242, 255, 0.2); }
+        h1 { margin: 0 0 15px 0; color: #ff3333; font-size: 28px; text-transform: uppercase; }
+        .final-stat { font-size: 20px; margin-bottom: 20px; }
+        .btn-restart { background: linear-gradient(135deg, #ff3333, #aa0000); color: white; border: none; padding: 15px 40px; font-size: 20px; border-radius: 12px; cursor: pointer; font-weight: bold; width: 100%; transition: 0.3s; box-shadow: 0 5px 15px rgba(255, 51, 51, 0.3); }
+        
+        #leaderboard { margin-top: 25px; border-top: 1px solid #333; padding-top: 20px; text-align: left; }
+        .score-row { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 17px; color: #ccc; padding: 8px 12px; border-radius: 8px; background: rgba(255,255,255,0.05); }
+        .top-score { color: #ffd700; font-weight: bold; background: rgba(255, 215, 0, 0.1); border: 1px solid rgba(255, 215, 0, 0.3); }
+        .lb-title { font-weight: bold; color: #00f2ff; margin-bottom: 12px; font-size: 14px; letter-spacing: 1px; text-align: center; text-transform: uppercase; }
+        .loading { font-size: 12px; color: #888; text-align: center; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div class="stat-box">
+            <span>MESAFE</span>
+            <span id="score-val">0</span>
+        </div>
+        <div class="stat-box" style="border-left-color: #00f2ff;">
+            <span>NITRO SİSTEMİ</span>
+            <div id="nitro-container"><div id="nitro-fill"></div></div>
+        </div>
+    </div>
+
+    <div id="msg" class="overlay">
+        <h1>Talha öldün çık!</h1>
+        <div class="final-stat">Skorun: <span id="final-score" style="color:#ffd700; font-weight: 900;">0</span>m</div>
+        <div id="leaderboard">
+            <div class="loading">Skorlar yükleniyor...</div>
+        </div>
+        <button class="btn-restart" onclick="location.reload()">TEKRAR DENE</button>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- SUPABASE AYARLARI ---
+        // Burayı Supabase panelindeki Settings > API kısmından doldurmalısın:
+        const SB_URL = 'sb_publishable_qMeoFGCgIm4v8xtrdEdXBw_M6yGBDy3'; 
+        const SB_KEY = 'sb_secret_OTOi52APlkf1lePZ7DyNZQ_l_W4oY4a';
+        const supabaseClient = supabase.createClient(SB_URL, SB_KEY);
+
+        // --- OYUN DEĞİŞKENLERİ ---
+        let baseSpeed = 0.5;
+        let currentSpeed = baseSpeed;
+        let score = 0;
+        let isGameOver = false;
+        let nitroLevel = 0;
+        let isNitroActive = false;
+        let moveDir = 0;
+        const obstacles = [];
+        const coins = [];
+        const clock = new THREE.Clock();
+
+        // --- SAHNE KURULUMU ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020205);
+        scene.fog = new THREE.FogExp2(0x020205, 0.015);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 3.5, 8);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+        const light = new THREE.DirectionalLight(0xffffff, 1.5);
+        light.position.set(5, 10, 7);
+        scene.add(light);
+
+        const road = new THREE.Mesh(new THREE.PlaneGeometry(16, 2000), new THREE.MeshStandardMaterial({ color: 0x0a0a0a }));
+        road.rotation.x = -Math.PI / 2;
+        scene.add(road);
+
+        const car = new THREE.Group();
+        const carBody = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.6, 2.8), new THREE.MeshStandardMaterial({ color: 0x33ff00 }));
+        car.add(carBody);
+        car.position.y = 0.3;
+        scene.add(car);
+
+        // --- ONLINE SKOR FONKSİYONLARI ---
+        async function updateLeaderboardUI() {
+            const board = document.getElementById('leaderboard');
+            
+            // Veritabanından en iyi 5 skoru çek
+            const { data, error } = await supabaseClient
+                .from('SCORE')
+                .select('name, score')
+                .order('score', { ascending: false })
+                .limit(5);
+
+            if (error) {
+                board.innerHTML = '<div class="loading">Skorlar alınamadı.</div>';
+                return;
+            }
+
+            board.innerHTML = '<div class="lb-title">DÜNYA SIRALAMASI</div>';
+            data.forEach((entry, i) => {
+                board.innerHTML += `
+                    <div class="score-row ${i === 0 ? 'top-score' : ''}">
+                        <span>${i + 1}. ${entry.name}</span> 
+                        <span>${entry.score} m</span>
+                    </div>`;
+            });
+        }
+
+        async function handleGameOver() {
+            if(isGameOver) return;
+            isGameOver = true;
+            const finalScore = Math.floor(score);
+            document.getElementById('final-score').innerText = finalScore;
+            document.getElementById('msg').style.display = 'block';
+
+            let playerName = prompt("Öldün! Dünya sıralaması için adını yaz:", "Talha");
+            if (!playerName || playerName.trim() === "") playerName = "İsimsiz";
+
+            // Skoru veritabanına gönder
+            await supabaseClient
+                .from('scores')
+                .insert([{ name: playerName.substring(0, 12), score: finalScore }]);
+
+            // Tabloyu güncelle
+            updateLeaderboardUI();
+        }
+
+        // --- OYUN MOTORU ---
+        function spawnObject(type) {
+            const lane = (Math.floor(Math.random() * 3) - 1) * 5;
+            const mesh = type === 'obs' 
+                ? new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.2, 3), new THREE.MeshStandardMaterial({ color: 0xff2200 }))
+                : new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.15), new THREE.MeshStandardMaterial({ color: 0x00f2ff }));
+            
+            mesh.position.set(lane, 0.7, -160);
+            scene.add(mesh);
+            (type === 'obs' ? obstacles : coins).push(mesh);
+        }
+
+        function animate() {
+            if (isGameOver) return;
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (isNitroActive) {
+                currentSpeed = THREE.MathUtils.lerp(currentSpeed, baseSpeed * 2.5, 0.1);
+                nitroLevel -= 40 * delta;
+                if (nitroLevel <= 0) isNitroActive = false;
+            } else {
+                currentSpeed = THREE.MathUtils.lerp(currentSpeed, baseSpeed, 0.05);
+                baseSpeed += 0.0001;
+            }
+
+            car.position.x += moveDir * 18 * delta;
+            car.position.x = THREE.MathUtils.clamp(car.position.x, -6.5, 6.5);
+            
+            const zMovement = currentSpeed * 120 * delta;
+            const carBox = new THREE.Box3().setFromObject(car);
+
+            obstacles.forEach((obs, i) => {
+                obs.position.z += zMovement;
+                if(carBox.intersectsBox(new THREE.Box3().setFromObject(obs))) handleGameOver();
+            });
+
+            coins.forEach((coin, i) => {
+                coin.position.z += zMovement;
+                if(car.position.distanceTo(coin.position) < 2) {
+                    nitroLevel = Math.min(nitroLevel + 25, 100);
+                    score += 100;
+                    scene.remove(coin);
+                    coins.splice(i, 1);
+                }
+            });
+
+            if(Math.random() < 0.03) spawnObject('obs');
+            if(Math.random() < 0.015) spawnObject('coin');
+
+            score += currentSpeed;
+            document.getElementById('score-val').innerText = Math.floor(score);
+            document.getElementById('nitro-fill').style.width = nitroLevel + "%";
+            document.getElementById('nitro-fill').style.background = nitroLevel >= 100 ? "#ffd700" : "#00f2ff";
+
+            renderer.render(scene, camera);
+        }
+
+        // Kontroller
+        window.addEventListener('keydown', e => { 
+            if(e.key === "ArrowLeft") moveDir = -1; 
+            if(e.key === "ArrowRight") moveDir = 1;
+            if(e.key === " " && nitroLevel >= 100) isNitroActive = true;
+        });
+        window.addEventListener('keyup', () => moveDir = 0);
+        window.addEventListener('touchstart', e => {
+            moveDir = e.touches[0].clientX < window.innerWidth/2 ? -1 : 1;
+            if(nitroLevel >= 100) isNitroActive = true;
+        });
+        window.addEventListener('touchend', () => moveDir = 0);
+
+        animate();
+    </script>
+</body>
+</html>
